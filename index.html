@@ -155,6 +155,10 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
 .qty input { flex: 1; min-width: 0; font: 700 22px/1 var(--num); text-align: right; padding: 6px 10px; border: 2px solid var(--brand); border-radius: 12px; background: var(--bg); font-variant-numeric: tabular-nums; }
 .qty .unit { font: 700 17px var(--num); color: var(--muted); width: 30px; }
 .qtybtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+/* Feet | Rolls (bead), Boxes | Inches (liner boxes): how the amount is typed in */
+.mode { display: grid; grid-template-columns: 1fr 1fr; margin-top: 10px; border: 2px solid var(--brand); border-radius: 12px; overflow: hidden; }
+.mode button { min-height: 40px; border: 0; background: var(--surface); color: var(--brand); font: 700 17px var(--num); }
+.mode button.on { background: var(--brand); color: var(--surface); }
 .plus { min-height: 56px; border: 2px solid var(--brand); border-radius: 12px; background: var(--surface); color: var(--brand); font: 700 22px var(--num); }
 .loose { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 12px; font-weight: 600; }
 .loose input { width: 26px; height: 26px; flex: none; accent-color: var(--brand); }
@@ -196,6 +200,8 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
   .sheetfoot { padding-top: 2px !important; }
   .sheetfoot .qtybtns { margin-top: 4px; gap: 8px; }
   .sheetfoot .plus { min-height: 40px; font-size: 18px; }
+  .sheetfoot .mode { margin-top: 4px; }
+  .sheetfoot .mode button { min-height: 30px; font-size: 15px; }
   .sheetfoot .qty { margin-top: 6px; }
   .sheetfoot .qty input { font-size: 20px; padding: 4px 8px; }
   .sheetfoot > .btn-row { margin-top: 6px; padding-bottom: 6px; }
@@ -440,6 +446,7 @@ let sheetSkids = [];      // skids set aside with "+ skid" on this screen: [{ qt
 function openSheet(part) {
   sheetPart = part; sheetSerial = null; sheetSkids = [];
   const it = info(part), t = totals().get(part);
+  sheetAlt = altOf(it); qtyMode = "base";
   const unit = it.unit || unitFor(part);
   const scrim = document.createElement("div");
   scrim.className = "scrim"; scrim.id = "scrim";
@@ -462,27 +469,34 @@ function openSheet(part) {
         <button class="plus" type="button" id="qtyPlus" aria-label="Add another roll to this skid">+ roll</button>
         <button class="plus" type="button" id="skidPlus" aria-label="Set this skid aside and enter the next one">+ skid</button></div>
       <div class="qtysum" id="qtySum" hidden></div>
-      <label for="qty" style="font-weight:600;display:block;margin-top:10px">${unit === "ft" ? "Feet" : unit === "ea" ? "Boxes" : "Yards"} on this skid</label>
-      <div class="qty"><input id="qty" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0"><span class="unit">${unit}</span></div>
+      ${sheetAlt ? `<div class="mode" id="qtyMode" role="group" aria-label="Enter the amount as">
+        <button type="button" data-mode="base">${unit === "ea" ? "Boxes" : "Feet"}</button><button type="button" data-mode="alt">${sheetAlt.label}</button></div>` : ""}
+      <label for="qty" id="qtyLabel" style="font-weight:600;display:block;margin-top:10px">${unit === "ft" ? "Feet" : unit === "ea" ? "Boxes" : "Yards"} on this skid</label>
+      <div class="qty"><input id="qty" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0"><span class="unit" id="qtyUnit">${unit}</span></div>
       <div class="btn-row" style="grid-template-columns:1fr 2fr">
         <button class="big secondary" type="button" id="shCancel">Cancel</button>
         <button class="big primary" type="button" id="shSave" style="grid-column:auto">Save</button>
       </div></div></div>`;
   document.body.appendChild(scrim);
   const q = $("qty");
+  if (sheetAlt) {
+    $("qtyMode").addEventListener("pointerdown", e => e.preventDefault());     // keep the number keyboard up
+    $("qtyMode").onclick = e => { const b = e.target.closest("[data-mode]"); if (b) { setQtyMode(b.dataset.mode, true); q.focus(); } };
+    setQtyMode(store.get("skidcount.mode." + sheetAlt.key, "base") === "alt" ? "alt" : "base");
+  }
   setTimeout(() => q.focus(), 50);
   q.addEventListener("keydown", e => { if (e.key === "Enter") saveSkid(); });
   q.addEventListener("input", () => checkQty(it));
   // "+ skid": set this skid aside (with its serial, if one was scanned) and clear the box for the next skid
   $("skidPlus").addEventListener("pointerdown", e => e.preventDefault());
   $("skidPlus").onclick = () => {
-    const { total, rolls } = parseQty(q.value);
+    const { total, rolls, entered } = amount(q.value);
     const w = $("shWarn");
     if (!(total > 0)) { w.hidden = false; w.textContent = "Enter this skid's amount first, then tap + skid."; q.focus(); return; }
     if (sheetSerial && (sheetSkids.some(s => s.serial === sheetSerial) || count.entries.some(e => e.serial === sheetSerial))) {
       w.hidden = false; w.textContent = "This vendor serial is already counted."; return;
     }
-    sheetSkids.push({ qty: total, rolls: rolls.length > 1 ? rolls : undefined, serial: sheetSerial });
+    sheetSkids.push({ qty: total, rolls: rolls.length > 1 ? rolls : undefined, entered: entered || undefined, serial: sheetSerial });
     sheetSerial = null;
     q.value = ""; q.style.fontSize = ""; w.hidden = true;
     $("shSerial").hidden = true;
@@ -509,7 +523,7 @@ function openSheet(part) {
   if (mfrPending) {      // opened from a photo of the manufacturer's label
     const m = mfrPending; mfrPending = null;
     sheetSerial = m.serial || null;
-    if (m.qty) { q.value = String(m.qty); checkQty(it); }
+    if (m.qty) { qtyBase(); q.value = String(m.qty); checkQty(it); }
     shNote(`From the manufacturer's label: ${m.vendor ? "<b>" + esc(m.vendor) + "</b> · " : ""}qty <b>${m.qty ? fmt(m.qty) : "not read"}</b> · serial <b>${esc(m.serial || "not read")}</b>.`
       + (m.qty ? " Change the amount if the skid has been opened." : ""));
   }
@@ -524,15 +538,49 @@ function parseQty(text) {
   if (!rolls.length || rolls.some(n => !isFinite(n) || n < 0)) return { total: NaN, rolls: [] };
   return { total: Math.round(rolls.reduce((a, b) => a + b, 0) * 100) / 100, rolls };
 }
+/* Another way to type the amount: bead by the roll (Uni-Bead 500 ft a roll, every other bead 750 ft), liner boxes
+   (B- part#s, not Gaylords or tape) by the stack height, 22 boxes every 6". The count still saves feet / boxes. */
+let sheetAlt = null, qtyMode = "base";
+function altOf(it) {
+  if (it.kind === "Bead" || /^1[23]03-/.test(it.part))
+    return { key: "rolls", label: "Rolls", unit: "rolls", per: /uni-?bead/i.test(it.name || "") || /^1203-30(08|09)$/.test(it.part) ? 500 : 750 };
+  if (/^B-/i.test(it.part)) return { key: "in", label: "Inches", unit: "in", per: 22 / 6, whole: true };
+  return null;
+}
+function setQtyMode(m, remember) {
+  if (!sheetAlt) return;
+  qtyMode = m;
+  document.querySelectorAll("#qtyMode [data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  const unit = info(sheetPart).unit || unitFor(sheetPart);
+  $("qtyLabel").textContent = m === "alt"
+    ? (sheetAlt.key === "rolls" ? `Rolls on this skid (${sheetAlt.per} ft a roll)` : `Inches of boxes on this skid (22 every 6")`)
+    : `${unit === "ea" ? "Boxes" : "Feet"} on this skid`;
+  $("qtyUnit").textContent = m === "alt" ? sheetAlt.unit : unit;
+  if (remember) store.set("skidcount.mode." + sheetAlt.key, m);
+  checkQty(info(sheetPart));
+}
+/* a number from a label or a scan is always feet / boxes */
+function qtyBase() { if (qtyMode === "alt") setQtyMode("base"); }
+/* what's in the amount box, in feet / boxes: { total, rolls, entered ("6 rolls", "18 + 12 in") } */
+function amount(text) {
+  const r = parseQty(text);
+  if (qtyMode !== "alt" || !sheetAlt || isNaN(r.total)) return { ...r, entered: null };
+  const x = r.total * sheetAlt.per;
+  return { total: sheetAlt.whole ? Math.round(x) : Math.round(x * 100) / 100, rolls: [],
+           entered: `${r.rolls.map(fmt).join(" + ")} ${sheetAlt.unit}`, typed: r.total };
+}
 function checkQty(it) {
-  const { total: v, rolls } = parseQty($("qty").value);
+  const a = amount($("qty").value), { total: v, rolls } = a;
   const unit = it.unit || unitFor(sheetPart || "");
   // smaller text once rolls are being added, so the whole "200 + 200 + 150" stays visible
   const len = $("qty").value.length;
   $("qty").style.fontSize = len > 22 ? "17px" : "";
   const sum = $("qtySum");
   if (sum) {
-    if (rolls.length > 1) sum.innerHTML = `${rolls.map(fmt).join(" + ")} = <b>${fmt(v)} ${unit}</b> (${rolls.length} rolls)`;
+    if (a.entered && v > 0) sum.innerHTML = sheetAlt.key === "rolls"
+      ? `${a.entered} × ${sheetAlt.per} ft = <b>${fmt(v)} ft</b>`
+      : `${a.entered} × 22 per 6" = <b>${fmt(v)} boxes</b>`;
+    else if (rolls.length > 1) sum.innerHTML = `${rolls.map(fmt).join(" + ")} = <b>${fmt(v)} ${unit}</b> (${rolls.length} rolls)`;
     else if (/\+/.test($("qty").value)) sum.innerHTML = `Type the next roll…`;
     else if (isNaN(v) && $("qty").value.trim()) sum.innerHTML = `Only numbers and + please.`;
     else sum.innerHTML = "";
@@ -542,18 +590,18 @@ function checkQty(it) {
   const w = $("shWarn");
   if (it.unknown) return;
   // one skid holding more than ~2 full skids is probably a typo
-  if (v > 3000) { w.hidden = false; w.textContent = fmt(v) + " on one skid is a lot. Check the number."; }
+  if (v > 3000 && unit === "yd") { w.hidden = false; w.textContent = fmt(v) + " on one skid is a lot. Check the number."; }
   else w.hidden = true;
 }
 /* the skids set aside with "+ skid", each removable, plus the running total (including what's in the box) */
 function renderSkidList(it) {
   const box = $("skidList"), unit = it.unit || unitFor(sheetPart || "");
   if (!box) return;
-  const cur = parseQty($("qty").value);
+  const cur = amount($("qty").value);
   const n = sheetSkids.length + (cur.total > 0 ? 1 : 0);
   const sum = sheetSkids.reduce((a, s) => a + s.qty, 0) + (cur.total > 0 ? cur.total : 0);
   box.hidden = sheetSkids.length === 0;
-  box.innerHTML = sheetSkids.map((s, i) => `<div class="sk"><span><b>Skid ${i + 1}:</b> ${s.rolls ? s.rolls.map(fmt).join(" + ") + " = " : ""}<b>${fmt(s.qty)}</b> ${unit}${s.serial ? " · serial " + esc(s.serial) : ""}</span>
+  box.innerHTML = sheetSkids.map((s, i) => `<div class="sk"><span><b>Skid ${i + 1}:</b> ${s.entered ? esc(s.entered) + " = " : s.rolls ? s.rolls.map(fmt).join(" + ") + " = " : ""}<b>${fmt(s.qty)}</b> ${unit}${s.serial ? " · serial " + esc(s.serial) : ""}</span>
       <button type="button" data-unskid="${i}" aria-label="Remove skid ${i + 1}">×</button></div>`).join("")
     + `<div class="total">${n} skid${n === 1 ? "" : "s"} · ${fmt(sum)} ${unit}${cur.total > 0 ? ` (with skid ${n} in the box)` : ""}</div>`;
   const save = $("shSave");
@@ -570,10 +618,10 @@ function renderSkidList(it) {
   }
 }
 function saveSkid() {
-  const cur = parseQty($("qty").value);
+  const cur = amount($("qty").value);
   const w = $("shWarn");
   const skids = [...sheetSkids];
-  if (cur.total > 0) skids.push({ qty: cur.total, rolls: cur.rolls.length > 1 ? cur.rolls : undefined, serial: sheetSerial });
+  if (cur.total > 0) skids.push({ qty: cur.total, rolls: cur.rolls.length > 1 ? cur.rolls : undefined, entered: cur.entered || undefined, serial: sheetSerial });
   else if ($("qty").value.trim()) { w.hidden = false; w.textContent = "Only numbers and + in the amount, please."; $("qty").focus(); return; }
   if (!skids.length) { w.hidden = false; w.textContent = "Enter the amount on this skid first."; $("qty").focus(); return; }
   if (sheetSerial && cur.total > 0 && count.entries.some(e => e.serial === sheetSerial)) {
@@ -584,6 +632,7 @@ function saveSkid() {
   for (const s of skids)       // each skid is its own entry, so skid counts stay right
     count.entries.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), part, qty: s.qty, unit,
                          rolls: s.rolls,     // the roll breakdown, to check the math later
+                         ...(s.entered ? { entered: s.entered } : {}),     // typed as rolls / inches ("6 rolls", "18 in")
                          serial: s.serial || null, how: "scan", t: now, ...(loose ? { loose: true } : {}) });
   save(); closeSheet(); render();
   const sum = skids.reduce((a, s) => a + s.qty, 0);
@@ -692,7 +741,7 @@ function handleCode(raw) {
   const q = text.match(/^Q\s*([0-9]+(?:\.[0-9]+)?)/);
   if (q) {
     if (camMode !== "vendor" || !sheetPart) { camMsg("That's the manufacturer's qty. Scan YOUR skid label first."); return false; }
-    stopScan(); $("qty").value = String(+q[1]); checkQty(info(sheetPart));
+    stopScan(); qtyBase(); $("qty").value = String(+q[1]); checkQty(info(sheetPart));
     shNote(`Qty <b>${fmt(+q[1])}</b> filled in from the manufacturer's label.`);
     return true;
   }
@@ -709,7 +758,7 @@ function handleCode(raw) {
     if (known && camMode === "label") {
       stopScan(); openSheet(known.part);
       sheetSerial = s[1];
-      if (known.qty) { $("qty").value = String(known.qty); checkQty(info(known.part)); }
+      if (known.qty) { qtyBase(); $("qty").value = String(known.qty); checkQty(info(known.part)); }
       shNote(`Serial <b>${esc(s[1])}</b> from Receiving${known.qty ? ` · full skid was <b>${fmt(known.qty)}</b>` : ""}. Change the amount if it's been opened.`);
       return true;
     }
@@ -860,7 +909,7 @@ async function exportCount() {
                      r ? r.skids : 0, f ? f.text : ""]);
   }
   const skidRows = [["Time", "Pattern", "Part#", "Amount", "Unit", "Rolls", "Vendor serial", "Skid"]];
-  for (const e of count.entries) skidRows.push([timeOf(e.t), info(e.part).name, e.part, e.qty, e.unit, e.rolls ? e.rolls.join(" + ") : "", e.serial || "", e.loose ? "loose, no skid" : ""]);
+  for (const e of count.entries) skidRows.push([timeOf(e.t), info(e.part).name, e.part, e.qty, e.unit, e.entered || (e.rolls ? e.rolls.join(" + ") : ""), e.serial || "", e.loose ? "loose, no skid" : ""]);
   // Inventory Files > Weekly Inventory Counts > "11-10-2026 Weekly Vinyl Count App Export.xlsx" (a 2nd count that day: "#2"): every skid, plus the
   // totals. The formatted "11-10-2026 Weekly Vinyl Count.xlsx" (the count tabs with CURRENT / LAST WEEK) is made by the PC
   // on the PC. The .json Finish Count reads stays in Inventory Files.
