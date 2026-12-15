@@ -192,7 +192,11 @@ const fmt = n => Math.round(n).toLocaleString("en-US");
 /* ---- the link ---- */
 function linkFrom(text) {
   text = String(text || "").trim();
-  let m = text.match(/[#&]s=([\w-]{20,})/) || text.match(/\/macros\/s\/([\w-]{20,})\//);
+  // the script link from a company Google account: script.google.com/a/macros/<domain>/s/<key>/exec (kept as is)
+  let m = text.match(/script\.google\.com\/a\/macros\/([\w.-]+)\/s\/([\w-]{20,})\/exec/);
+  if (m) return "https://script.google.com/a/macros/" + m[1] + "/s/" + m[2] + "/exec";
+  // a personal account's script link, the #s=<key> link the office hands out, or just the key (deployment ID)
+  m = text.match(/[#&]s=([\w-]{20,})/) || text.match(/\/macros\/s\/([\w-]{20,})\/exec/) || text.match(/^(AKfy[\w-]{20,})$/);
   if (m) return "https://script.google.com/macros/s/" + m[1] + "/exec";
   m = text.match(/[#&]u=([^&]+)/);                     // local testing only: #u=/mock-production
   if (m) { const u = decodeURIComponent(m[1]); if (u.startsWith("/") && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return u; }
@@ -532,7 +536,12 @@ $("fAll").onclick = () => { filter = "all"; store.set("stock.filter", filter); r
 $("list").addEventListener("click", e => { const b = e.target.closest("[data-part]"); if (b) show(b.dataset.part); });
 $("btnLink").onclick = () => {
   const u = linkFrom($("pasteLink").value);
-  if (!u) { toast("That isn't the stock link. Ask the office for it."); return; }
+  if (!u) {
+    toast(/\/dev\b/.test($("pasteLink").value)
+      ? "That's the script's test link (ends in /dev). Use the Web app URL from Deploy > Manage deployments (ends in /exec)."
+      : "That isn't the stock link. It starts with https://script.google.com/ and ends with /exec.");
+    return;
+  }
   src = u; store.set("stock.src", src); render(); load();
 };
 $("btnForget").onclick = () => { store.del("stock.src"); store.del("stock.cache"); src = null; data = null; render(); };
