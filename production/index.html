@@ -528,17 +528,44 @@ function loadZxing() {
     document.head.appendChild(s);
   });
 }
+/* The app's own reader (ZXing) on one camera frame: the area inside the aim box, then that area with its left /
+   right edge trimmed (dark vinyl beside the label at the box's edge can stop the reader before it reaches the
+   barcode - S24 Ultra, 12/17/26), then the whole frame. */
+const zxCanvas = document.createElement("canvas");
+function aimRect(v) {
+  const aim = $("cam")?.querySelector(".aim");
+  if (!aim || !v.videoWidth || !v.getBoundingClientRect) return null;
+  const vr = v.getBoundingClientRect(), ar = aim.getBoundingClientRect();
+  const s = Math.max(vr.width / v.videoWidth, vr.height / v.videoHeight);          // object-fit: cover
+  const ox = vr.left + (vr.width - v.videoWidth * s) / 2, oy = vr.top + (vr.height - v.videoHeight * s) / 2;
+  const pad = ar.height * 0.25;                                                     // a little above / below the box too
+  const x = Math.max(0, (ar.left - ox) / s), y = Math.max(0, (ar.top - pad - oy) / s);
+  return { x, y, w: Math.min(v.videoWidth - x, ar.width / s), h: Math.min(v.videoHeight - y, (ar.height + 2 * pad) / s) };
+}
+function zxDecode(reader, v, x, y, w, h, maxW) {
+  const k = maxW ? Math.min(1, maxW / w) : 1;
+  zxCanvas.width = Math.max(1, Math.round(w * k)); zxCanvas.height = Math.max(1, Math.round(h * k));
+  zxCanvas.getContext("2d", { willReadFrequently: true }).drawImage(v, x, y, w, h, 0, 0, zxCanvas.width, zxCanvas.height);
+  try { return reader.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(zxCanvas)))); }
+  catch { return null; }
+}
+function zxRead(reader, v) {
+  const r = aimRect(v);
+  if (r && r.w > 20 && r.h > 20)
+    for (const [a, b] of [[0, 1], [0.12, 1], [0, 0.88], [0.12, 0.88], [0.25, 1], [0, 0.75]]) {
+      const res = zxDecode(reader, v, r.x + r.w * a, r.y, r.w * (b - a), r.h, 1400);
+      if (res) return res;
+    }
+  return zxDecode(reader, v, 0, 0, v.videoWidth, v.videoHeight);
+}
 function loopZxing(v) {
   const hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39]);
   const reader = new ZXing.MultiFormatReader(); reader.setHints(hints);
-  const canvas = document.createElement("canvas");
   const tick = () => {
     if (!stream) return;
     try {
-      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
-      canvas.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
-      const res = reader.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas))));
+      const res = zxRead(reader, v);
       if (res && fellBack) { fellBack = false; try { localStorage.setItem("scan.nativeOff", "1"); } catch {} }
       if (res && gotCode(res.getText())) return;
     } catch {}
