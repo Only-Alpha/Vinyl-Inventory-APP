@@ -216,6 +216,7 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
 .cam .bar { padding: 14px max(16px, env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); display: flex; gap: 10px; align-items: center; color: #fff; background: #000; }
 .cam .bar span { flex: 1; font-size: 15px; }
 .cam .bar button { background: #fff; color: #000; border: 0; border-radius: 10px; padding: 14px 22px; font-weight: 700; }
+.cam .caminfo { position: absolute; left: 0; right: 0; bottom: calc(80px + env(safe-area-inset-bottom, 0px)); text-align: center; color: #fff; font-size: 12px; opacity: .75; text-shadow: 0 1px 2px #000; pointer-events: none; }
 .cam .hint { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 14px); left: 0; right: 0; text-align: center; color: #fff; font-weight: 600; text-shadow: 0 1px 3px #000; padding-inline: 16px; }
 
 /* toast */
@@ -296,7 +297,7 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
    list  = { sheet, made, items: [{ part, name, vendor, line, mil, height, kind, unit, last }] }  (made by Skid Label Generator)
    count = { started, entries: [{ id, part, qty, unit, serial, how, t }] }                        (kept on this phone)
 */
-const APP_VERSION = "2026-12-17.4";   // bump on every publish: the app compares it with the live copy to offer an update
+const APP_VERSION = "2026-12-17.5";   // bump on every publish: the app compares it with the live copy to offer an update
 const PART_RX = /^(12\d{2}-\d{2}-\d{2,3}-\d{4}|1301-\d{2}-\d{2}-\d{4}|1[23]03-\d{4})$/;
 /* a part# to count: vinyl / poly / bead by its pattern, or a box part# (B-4200422310T-LG) that's on the list */
 const isPart = t => PART_RX.test(t) || (/^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(t) && /\d{4,}/.test(t) && items.has(t));
@@ -666,6 +667,7 @@ async function startScan(mode) {
   cam.innerHTML = `<video id="vid" playsinline muted></video>${photo ? "" : '<div class="aim"></div>'}
     <div class="hint">${receiving ? "Fit the whole manufacturer's label on screen, then tap the white button" : mode === "vendor" || mode === "mfr" ? "Fit the whole manufacturer's label on screen, then tap the white button" : "Aim at the barcode on your skid label"}</div>
     ${receiving ? '<div class="got" id="got"><span>Qty …</span><span>Serial …</span></div>' : ""}${photo ? '<button class="snap" type="button" id="camSnap" aria-label="Take the photo now"></button>' : ""}
+    <div class="caminfo" id="camInfo"></div>
     <div class="bar"><span id="camMsg">Starting camera…</span><button type="button" id="camClose">Close</button></div>`;
   document.body.appendChild(cam);
   $("camClose").onclick = stopScan;
@@ -673,16 +675,18 @@ async function startScan(mode) {
   if (receiving || mode === "mfr") ensureOcr();     // load the text reader while the label is being framed
   try {
     // ask for 4K: a whole manufacturer's label in view needs the extra detail for its thin bars
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+    // skid labels: 1080p is plenty (the S24 Ultra's reader read nothing at 4K, 12/17/26)
+    const size = photo ? { width: { ideal: 3840 }, height: { ideal: 2160 } } : { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", ...size }, audio: false });
     try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     const v = $("vid"); v.srcObject = stream; await v.play();
     camMsg(mode === "mfr" || mode === "vendor" || mode === "receive" ? "Tap the white button to take the photo" : "Looking for a barcode…");
-    if (await nativeReader(["code_128", "code_39", "code_93", "codabar", "itf", "qr_code", "data_matrix", "pdf417"])) {
-      loopDetector(v, Date.now());
-    } else {
-      await loadZxing();
-      loopZxing(v);
-    }
+    const nat = await nativeReader(["code_128", "code_39", "code_93", "codabar", "itf", "qr_code", "data_matrix", "pdf417"]);
+    if (!nat || !photo) await loadZxing();       // skid labels: both readers on every frame
+    // small line for screenshots: which readers run, and the camera's real picture size
+    const ci = $("camInfo");
+    if (ci) ci.textContent = `${v.videoWidth}×${v.videoHeight} · ${nat ? (photo ? "phone reader" : "phone + app readers") : "app reader"} · ${APP_VERSION}`;
+    if (nat) loopDetector(v, Date.now()); else loopZxing(v);
   } catch (err) {
     camMsg("Camera blocked: " + (err.message || err) + ". Allow camera access for this site.");
   }
@@ -697,7 +701,7 @@ function stopScan() {
 async function nativeReader(formats) {
   if (!("BarcodeDetector" in window)) return false;
   // this phone's reader already failed once (the app's own read the label instead): skip it, no 3-second wait
-  try { if (localStorage.getItem("scan.nativeOff")) return false; } catch {}
+  try { if (localStorage.getItem("scan.nativeOff.1080")) return false; } catch {}
   try {
     const ok = await BarcodeDetector.getSupportedFormats();
     if (!ok.includes("code_128")) return false;
@@ -709,13 +713,15 @@ async function nativeReader(formats) {
 let nativeSaw = false, fellBack = false;
 async function loopDetector(v, since) {
   if (!stream) return;
-  // nothing read in 3 seconds: this phone's reader may not work, so switch to the app's own
-  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); fellBack = true; loopZxing(v); return; } catch {} }
+  const aimed = !!$("cam")?.querySelector(".aim");
+  // photo modes (no aim box): nothing read in 3 seconds, this phone's reader may not work, so switch to the app's own
+  if (!aimed && !nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); fellBack = true; loopZxing(v); return; } catch {} }
+  let got = false;
   try {
     // The whole manufacturer's label can be in the frame: handle the serial (4S) before the qty (Q),
     // since reading the qty closes the camera.
     const codes = (await detector.detect(v)).map(c => String(c.rawValue || "").trim().toUpperCase());
-    if (codes.length) nativeSaw = true;
+    if (codes.length) nativeSaw = got = true;
     if (camMode === "receive") {
       for (const c of codes) receiveBarcode(c);
       if (!stream) return;     // the photo was taken
@@ -725,6 +731,18 @@ async function loopDetector(v, since) {
       for (const c of codes) if (handleCode(c)) return;
     }
   } catch {}
+  // skid label and the phone's reader saw nothing: the app's own reader on this frame too
+  if (aimed && !got && window.ZXing) {
+    try {
+      zxing = zxing || new ZXing.MultiFormatReader();
+      const res = zxRead(zxing, v);
+      if (res) {
+        if (!nativeSaw) try { localStorage.setItem("scan.nativeOff.1080", "1"); } catch {}   // next time: the app's reader alone
+        if (handleCode(res.getText())) return;
+      }
+    } catch {}
+  }
+  if (!stream) return;
   scanTimer = setTimeout(() => loopDetector(v, since), 120);
 }
 function loadZxing() {
@@ -774,7 +792,7 @@ function loopZxing(v) {
     if (!stream) return;
     try {
       const res = zxRead(zxing, v);
-      if (res && fellBack) { fellBack = false; try { localStorage.setItem("scan.nativeOff", "1"); } catch {} }
+      if (res && fellBack) { fellBack = false; try { localStorage.setItem("scan.nativeOff.1080", "1"); } catch {} }
       if (res && camMode === "receive") { receiveBarcode(res.getText().trim().toUpperCase()); if (!stream) return; }
       else if (res && camMode !== "mfr" && handleCode(res.getText())) return;
     } catch {}
