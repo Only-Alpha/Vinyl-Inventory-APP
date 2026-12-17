@@ -296,7 +296,7 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
    list  = { sheet, made, items: [{ part, name, vendor, line, mil, height, kind, unit, last }] }  (made by Skid Label Generator)
    count = { started, entries: [{ id, part, qty, unit, serial, how, t }] }                        (kept on this phone)
 */
-const APP_VERSION = "2026-11-24.9";   // bump on every publish: the app compares it with the live copy to offer an update
+const APP_VERSION = "2026-12-17.1";   // bump on every publish: the app compares it with the live copy to offer an update
 const PART_RX = /^(12\d{2}-\d{2}-\d{2,3}-\d{4}|1301-\d{2}-\d{2}-\d{4}|1[23]03-\d{4})$/;
 /* a part# to count: vinyl / poly / bead by its pattern, or a box part# (B-4200422310T-LG) that's on the list */
 const isPart = t => PART_RX.test(t) || (/^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(t) && /\d{4,}/.test(t) && items.has(t));
@@ -310,6 +310,14 @@ const save = () => { if (!store.set("skidcount.count", count)) toast("Couldn't s
 
 const byPart = () => new Map((list?.items || []).map(i => [i.part, i]));
 let items = byPart();
+/* An old CSI label for a material merged into PR4 (taken off the list, and its PR4 row says CSI in
+   column C): 1204-27-68-4004 -> 1244-27-68-4004, 1205- -> 1255-, 1201- -> 1211-, 1202- -> 1222- */
+function mergedInto(part) {
+  const m = String(part).match(/^120(\d)(-\d{2}-\d{2,3}-\d{4})$/);
+  if (!m || items.has(part)) return null;
+  const p4 = "12" + m[1] + m[1] + m[2], it = items.get(p4);
+  return it && String(it.vendor || "").replace(/\s/g, "").toUpperCase() === "CSI" ? p4 : null;
+}
 
 function unitFor(part) {
   const it = items.get(part);
@@ -444,6 +452,8 @@ function renderSetup() {
 let sheetPart = null, sheetSerial = null;
 let sheetSkids = [];      // skids set aside with "+ skid" on this screen: [{ qty, rolls, serial }]
 function openSheet(part) {
+  const oldCsi = mergedInto(part), from = part;
+  if (oldCsi) { part = oldCsi; setTimeout(() => shNote(`Old CSI label <b>${esc(from)}</b>: it's counted on this PR4 item now.`), 0); }
   sheetPart = part; sheetSerial = null; sheetSkids = [];
   const it = info(part), t = totals().get(part);
   sheetAlt = altOf(it); qtyMode = "base";
@@ -1489,7 +1499,7 @@ function saveReceived() {
   if (serial && received.entries.some(e => e.serial === serial)) { w.hidden = false; w.textContent = "This skid (serial " + serial + ") is already in the received list."; return; }
   const part = sheet.dataset.part || (PART_RX.test(vendor) ? vendor : null);
   const qty = parseFloat(($("recQty").value || "").replace(/,/g, "")) || null;
-  const e = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), vendor: VENDOR_RX.test(vendor) ? vendor : (part ? info(part).vendor || "" : ""),
+  const e = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), vendor: VENDOR_RX.test(vendor) ? vendor : (part && VENDOR_RX.test(info(part).vendor || "") ? info(part).vendor : ""),
               part, qty, unit: part ? (info(part).unit || unitFor(part)) : "yd", serial, art: sheet.dataset.art || null,
               size: sheet.dataset.size ? JSON.parse(sheet.dataset.size) : null, t: new Date().toISOString() };
   received.entries.push(e);

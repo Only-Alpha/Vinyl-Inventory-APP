@@ -275,7 +275,16 @@ function render() {
 }
 
 /* ---- one material ---- */
+/* An old CSI label for a material merged into PR4 (taken off the list, and its PR4 row says CSI in
+   column C): 1204-27-68-4004 -> 1244-27-68-4004, 1205- -> 1255-, 1201- -> 1211-, 1202- -> 1222- */
+function mergedInto(part) {
+  const all = data?.items || [], m = String(part).match(/^120(\d)(-\d{2}-\d{2,3}-\d{4})$/);
+  if (!m || all.some(i => i.part === part)) return null;
+  const p4 = "12" + m[1] + m[1] + m[2], it = all.find(i => i.part === p4);
+  return it && String(it.vendor || "").replace(/\s/g, "").toUpperCase() === "CSI" ? p4 : null;
+}
 function show(part) {
+  const from = part; part = mergedInto(part) || part;
   const it = (data?.items || []).find(i => i.part === part);
   closeSheet();
   const scrim = document.createElement("div");
@@ -288,10 +297,11 @@ function show(part) {
         <b>${has(it) ? fmt(it.qty) + `<span>${esc(it.unit || "yd")}</span>` : "None counted"}</b>
         ${has(it) && skidText(it) ? `<em class="skids">on ${skidText(it)}</em>` : ""}
       </div>
+      ${from !== part ? `<p class="caveat">Old CSI label ${esc(from)}: it's counted on this PR4 item now.</p>` : ""}
       <p class="caveat">This is what was counted that day, not live stock. Material used since then isn't taken off.</p>
       <dl class="facts">
         <dt>Part#</dt><dd>${esc(it.part)}</dd>
-        ${it.vendor ? `<dt>2P#</dt><dd>${esc(it.vendor)}</dd>` : ""}
+        ${/^2[PU]\d/.test(it.vendor || "") ? `<dt>2P#</dt><dd>${esc(it.vendor)}</dd>` : ""}
         ${it.line && it.line !== "Box" ? `<dt>Printer</dt><dd>${it.line === "P4" ? "P4 (printer #4)" : it.line === "CSI" ? "CSI (old printer)" : esc(it.line)}</dd>` : ""}
       </dl>
       <button class="close" type="button" data-close>Close</button>
