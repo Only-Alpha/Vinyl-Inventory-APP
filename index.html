@@ -296,7 +296,7 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
    list  = { sheet, made, items: [{ part, name, vendor, line, mil, height, kind, unit, last }] }  (made by Skid Label Generator)
    count = { started, entries: [{ id, part, qty, unit, serial, how, t }] }                        (kept on this phone)
 */
-const APP_VERSION = "2026-12-17.2";   // bump on every publish: the app compares it with the live copy to offer an update
+const APP_VERSION = "2026-12-17.3";   // bump on every publish: the app compares it with the live copy to offer an update
 const PART_RX = /^(12\d{2}-\d{2}-\d{2,3}-\d{4}|1301-\d{2}-\d{2}-\d{4}|1[23]03-\d{4})$/;
 /* a part# to count: vinyl / poly / bead by its pattern, or a box part# (B-4200422310T-LG) that's on the list */
 const isPart = t => PART_RX.test(t) || (/^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(t) && /\d{4,}/.test(t) && items.has(t));
@@ -696,6 +696,8 @@ function stopScan() {
    Android phones it's there but reads nothing and reports no error. Otherwise the app's own reader (ZXing). */
 async function nativeReader(formats) {
   if (!("BarcodeDetector" in window)) return false;
+  // this phone's reader already failed once (the app's own read the label instead): skip it, no 3-second wait
+  try { if (localStorage.getItem("scan.nativeOff")) return false; } catch {}
   try {
     const ok = await BarcodeDetector.getSupportedFormats();
     if (!ok.includes("code_128")) return false;
@@ -704,11 +706,11 @@ async function nativeReader(formats) {
     return true;
   } catch { return false; }
 }
-let nativeSaw = false;
+let nativeSaw = false, fellBack = false;
 async function loopDetector(v, since) {
   if (!stream) return;
   // nothing read in 3 seconds: this phone's reader may not work, so switch to the app's own
-  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); loopZxing(v); return; } catch {} }
+  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); fellBack = true; loopZxing(v); return; } catch {} }
   try {
     // The whole manufacturer's label can be in the frame: handle the serial (4S) before the qty (Q),
     // since reading the qty closes the camera.
@@ -746,6 +748,7 @@ function loopZxing(v) {
       ctx.drawImage(v, 0, 0);
       const src = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
       const res = zxing.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src)));
+      if (res && fellBack) { fellBack = false; try { localStorage.setItem("scan.nativeOff", "1"); } catch {} }
       if (res && camMode === "receive") { receiveBarcode(res.getText().trim().toUpperCase()); if (!stream) return; }
       else if (res && camMode !== "mfr" && handleCode(res.getText())) return;
     } catch {}

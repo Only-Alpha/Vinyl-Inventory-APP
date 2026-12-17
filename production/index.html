@@ -499,9 +499,11 @@ function gotCode(raw) {
 }
 /* The phone's own barcode reader (Android Chrome), only when it says it can read our Code 128 labels: on some
    Android phones it's there but reads nothing and reports no error. Otherwise the app's own reader (ZXing). */
-let nativeSaw = false;
+let nativeSaw = false, fellBack = false;
 async function nativeReader() {
   if (!("BarcodeDetector" in window)) return false;
+  // this phone's reader already failed once (the app's own read the label instead): skip it, no 3-second wait
+  try { if (localStorage.getItem("scan.nativeOff")) return false; } catch {}
   try {
     const ok = await BarcodeDetector.getSupportedFormats();
     if (!ok.includes("code_128")) return false;
@@ -513,7 +515,7 @@ async function nativeReader() {
 async function loopDetector(v, since) {
   if (!stream) return;
   // nothing read in 3 seconds: this phone's reader may not work, so switch to the app's own
-  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); loopZxing(v); return; } catch {} }
+  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); fellBack = true; loopZxing(v); return; } catch {} }
   try { const codes = await detector.detect(v); if (codes.length) nativeSaw = true; for (const c of codes) if (gotCode(c.rawValue)) return; } catch {}
   timer = setTimeout(() => loopDetector(v, since), 120);
 }
@@ -537,6 +539,7 @@ function loopZxing(v) {
       canvas.width = v.videoWidth; canvas.height = v.videoHeight;
       canvas.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
       const res = reader.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas))));
+      if (res && fellBack) { fellBack = false; try { localStorage.setItem("scan.nativeOff", "1"); } catch {} }
       if (res && gotCode(res.getText())) return;
     } catch {}
     timer = setTimeout(tick, 150);
