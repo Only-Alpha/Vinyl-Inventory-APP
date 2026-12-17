@@ -296,7 +296,7 @@ header .stat b { font: 700 22px/1 var(--num); display: block; font-variant-numer
    list  = { sheet, made, items: [{ part, name, vendor, line, mil, height, kind, unit, last }] }  (made by Skid Label Generator)
    count = { started, entries: [{ id, part, qty, unit, serial, how, t }] }                        (kept on this phone)
 */
-const APP_VERSION = "2026-12-17.1";   // bump on every publish: the app compares it with the live copy to offer an update
+const APP_VERSION = "2026-12-17.2";   // bump on every publish: the app compares it with the live copy to offer an update
 const PART_RX = /^(12\d{2}-\d{2}-\d{2,3}-\d{4}|1301-\d{2}-\d{2}-\d{4}|1[23]03-\d{4})$/;
 /* a part# to count: vinyl / poly / bead by its pattern, or a box part# (B-4200422310T-LG) that's on the list */
 const isPart = t => PART_RX.test(t) || (/^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(t) && /\d{4,}/.test(t) && items.has(t));
@@ -677,9 +677,8 @@ async function startScan(mode) {
     try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     const v = $("vid"); v.srcObject = stream; await v.play();
     camMsg(mode === "mfr" || mode === "vendor" || mode === "receive" ? "Tap the white button to take the photo" : "Looking for a barcode…");
-    if ("BarcodeDetector" in window) {
-      detector = new BarcodeDetector({ formats: ["code_128", "code_39", "code_93", "codabar", "itf", "qr_code", "data_matrix", "pdf417"] });
-      loopDetector(v);
+    if (await nativeReader(["code_128", "code_39", "code_93", "codabar", "itf", "qr_code", "data_matrix", "pdf417"])) {
+      loopDetector(v, Date.now());
     } else {
       await loadZxing();
       loopZxing(v);
@@ -693,12 +692,28 @@ function stopScan() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; $("cam")?.remove();
 }
-async function loopDetector(v) {
+/* The phone's own barcode reader (Android Chrome), only when it says it can read our Code 128 labels: on some
+   Android phones it's there but reads nothing and reports no error. Otherwise the app's own reader (ZXing). */
+async function nativeReader(formats) {
+  if (!("BarcodeDetector" in window)) return false;
+  try {
+    const ok = await BarcodeDetector.getSupportedFormats();
+    if (!ok.includes("code_128")) return false;
+    detector = new BarcodeDetector({ formats: formats.filter(f => ok.includes(f)) });
+    nativeSaw = false;
+    return true;
+  } catch { return false; }
+}
+let nativeSaw = false;
+async function loopDetector(v, since) {
   if (!stream) return;
+  // nothing read in 3 seconds: this phone's reader may not work, so switch to the app's own
+  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); loopZxing(v); return; } catch {} }
   try {
     // The whole manufacturer's label can be in the frame: handle the serial (4S) before the qty (Q),
     // since reading the qty closes the camera.
     const codes = (await detector.detect(v)).map(c => String(c.rawValue || "").trim().toUpperCase());
+    if (codes.length) nativeSaw = true;
     if (camMode === "receive") {
       for (const c of codes) receiveBarcode(c);
       if (!stream) return;     // the photo was taken
@@ -708,7 +723,7 @@ async function loopDetector(v) {
       for (const c of codes) if (handleCode(c)) return;
     }
   } catch {}
-  scanTimer = setTimeout(() => loopDetector(v), 120);
+  scanTimer = setTimeout(() => loopDetector(v, since), 120);
 }
 function loadZxing() {
   if (window.ZXing) return Promise.resolve();

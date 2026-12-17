@@ -486,7 +486,7 @@ async function startScan() {
     try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     const v = $("vid"); v.srcObject = stream; await v.play();
     camMsg("Looking for the barcode…");
-    if ("BarcodeDetector" in window) { detector = new BarcodeDetector({ formats: ["code_128", "code_39"] }); loopDetector(v); }
+    if (await nativeReader()) loopDetector(v, Date.now());
     else { await loadZxing(); loopZxing(v); }
   } catch (err) { camMsg("Camera blocked: " + (err.message || err) + ". Allow camera access for this site."); }
 }
@@ -497,10 +497,25 @@ function gotCode(raw) {
   camMsg("Read “" + text.slice(0, 30) + "”. Scan the ALPHA skid label's barcode.");
   return false;
 }
-async function loopDetector(v) {
+/* The phone's own barcode reader (Android Chrome), only when it says it can read our Code 128 labels: on some
+   Android phones it's there but reads nothing and reports no error. Otherwise the app's own reader (ZXing). */
+let nativeSaw = false;
+async function nativeReader() {
+  if (!("BarcodeDetector" in window)) return false;
+  try {
+    const ok = await BarcodeDetector.getSupportedFormats();
+    if (!ok.includes("code_128")) return false;
+    detector = new BarcodeDetector({ formats: ["code_128", "code_39"].filter(f => ok.includes(f)) });
+    nativeSaw = false;
+    return true;
+  } catch { return false; }
+}
+async function loopDetector(v, since) {
   if (!stream) return;
-  try { for (const c of await detector.detect(v)) if (gotCode(c.rawValue)) return; } catch {}
-  timer = setTimeout(() => loopDetector(v), 120);
+  // nothing read in 3 seconds: this phone's reader may not work, so switch to the app's own
+  if (!nativeSaw && Date.now() - since > 3000) { try { await loadZxing(); loopZxing(v); return; } catch {} }
+  try { const codes = await detector.detect(v); if (codes.length) nativeSaw = true; for (const c of codes) if (gotCode(c.rawValue)) return; } catch {}
+  timer = setTimeout(() => loopDetector(v, since), 120);
 }
 function loadZxing() {
   if (window.ZXing) return Promise.resolve();
